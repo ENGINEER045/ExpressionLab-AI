@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Expression Lab</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10151d;color:#edf3ff;font:16px/1.5 "Segoe UI",sans-serif}
+main{max-width:1080px;margin:auto;padding:4vh 22px}header,.row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+h1{font-size:clamp(26px,4vw,42px);letter-spacing:-1.6px;margin:0}h2{font-size:19px;margin:0 0 10px}
+p,small{color:#aebdd0}p{margin:6px 0 18px}small{font-size:14px}b,output{color:#71e8c1}
+.grid{display:grid;grid-template-columns:1.35fr 1fr;gap:20px}section{background:#1a2230;border:1px solid #2b394c;border-radius:21px;padding:20px}
+.screen{background:#0c1017;position:relative;aspect-ratio:4/3;border-radius:14px;overflow:hidden;display:grid;place-items:center;margin-bottom:14px}
+video{width:100%;height:100%;object-fit:contain;position:absolute;transform:scaleX(-1)}
+#empty{z-index:1;color:#aebdd0;text-align:center}output{position:absolute;bottom:12px;left:12px;background:#10151def;padding:5px 14px;border-radius:10px;font-size:20px;font-weight:700}
+button{border:1px solid #425268;border-radius:11px;background:#243144;color:white;padding:12px 10px;cursor:pointer;font:600 15px "Segoe UI",sans-serif;flex:1}
+button:hover:enabled{border-color:#76ecca}button:disabled{opacity:.46;cursor:default}.active,.main{background:#73e5c0;color:#102a26;border-color:transparent}
+#choices{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-bottom:14px}#choices button{display:flex;justify-content:space-between;align-items:center}
+span{background:#0002;border-radius:6px;padding:2px 7px}hr{border:0;border-top:1px solid #334154;margin:19px 0}
+#msg{margin:13px 0 0;color:#dbe8fd}#undo{padding:5px 0;background:none;border:0;text-decoration:underline;color:#bbcadf;font-size:13px}
+#train{width:100%}footer{margin:17px 0} @media(max-width:780px){.grid{grid-template-columns:1fr}main{padding:18px 12px}section{padding:15px}}
+
+#lines,#photo{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none}
+#tracking{color:#81efbd;font-size:14px}
+select{background:#243144;color:white;border:1px solid #425268;border-radius:8px;padding:7px;font:inherit}
+.tracker{margin:0 0 12px;font-size:14px;flex-wrap:wrap}
+output{max-width:94%;z-index:2}
+</style>
+<main>
+<header><h1>Expression <b>Lab</b></h1><small>● &nbsp; Local only</small></header>
+<p>Teach your model with photos, then test it on a fresh expression.</p>
+<div class="grid">
+<section>
+<div class="screen"><video autoplay muted playsinline></video><img id="photo" alt="Test photo" hidden><canvas id="lines"></canvas><div id="empty">Camera off<br><small>Start the camera or import photos</small></div><output hidden></output></div>
+<div class="row tracker"><span id="tracking" role="status">Camera off</span>
+<label>Green lines &nbsp;<select id="style"><option value="contours">Contours</option><option value="mesh">Full mesh</option><option value="off">Off</option></select></label></div>
+<div class="row"><button id="camera">Start camera</button><button id="live" disabled>Live test</button><button id="test" disabled>Test photo</button></div>
+<p id="msg" role="status">Select a label before adding photos.</p>
+</section>
+<section>
+<h2><b>01</b> &nbsp; Collect examples</h2>
+<div id="choices">{% for label in labels %}<button data-name="{{label}}">{{label}} <span>0</span></button>{% endfor %}</div>
+<div class="row"><button id="capture" class="main" disabled>Capture</button><button id="add">Import photos</button></div>
+<button id="undo" disabled>Remove last sample</button>
+<hr>
+<h2><b>02</b> &nbsp; Train your model</h2>
+<p id="hint">Use at least two labels. Add {{minimum}} photos per label.</p>
+<button id="train" class="main" disabled>Train model</button>
+</section></div>
+<footer><small>Try 30–50 varied photos per label. Keep one face in view. Predictions match your example poses and cannot tell how you feel.</small></footer>
+<input type="file" id="files" accept="image/jpeg,image/png,image/webp" hidden>
+</main>
+<script src="/static/mesh/face_mesh.js"></script>
+<script src="/static/tracking.js"></script>
+<script>
+const $=s=>document.querySelector(s), video=$('video'), info=$('#msg'), result=$('output'), files=$('#files');
+const overlay=createTracker(video);
+let label='Happy', state={counts:{},trained:false}, stream=null, busy=false, live=false, testing=false;
+const buttons=[...document.querySelectorAll('[data-name]')];
+function refresh(){
+ const counts=Object.values(state.counts).filter(Boolean);
+ const ready=counts.length>=2 && Math.min(...counts)>={{minimum}};
+ buttons.forEach(b=>{
+   b.classList.toggle('active',b.dataset.name===label);
+   b.setAttribute('aria-pressed',b.dataset.name===label);
+   b.querySelector('span').textContent=state.counts[b.dataset.name]||0;
+   b.disabled=busy||live;
+ });
+ $('#hint').textContent=ready?counts.reduce((a,b)=>a+b)+' photos across '+counts.length+' labels. Retrain after changes.':'Choose at least two labels. Each used label needs {{minimum}} photos. Leave others empty.';
+ $('#train').disabled=busy||live||!ready;
+ $('#train').textContent=state.trained?'Retrain model':'Train model';
+ $('#capture').disabled=busy||live||!stream;
+ $('#add').disabled=busy||live;
+ $('#undo').disabled=busy||live||!state.counts[label];
+ $('#undo').textContent='Remove last '+label+' sample';
+ $('#camera').textContent=stream?'Stop camera':'Start camera';
+ $('#camera').disabled=busy;
+ $('#live').disabled=busy||!stream||!state.trained;
+ $('#live').textContent=live?'Stop test':'Live test';
+ $('#test').disabled=busy||live||!state.trained;
+ $('#empty').hidden=!!stream||!!result.textContent||!$("#photo").hidden;
+ result.hidden=!result.textContent;
+}
+async function api(action,body){
+ const r=await fetch('/api/'+action+'?label='+encodeURIComponent(label),{method:'POST',headers:{'X-Studio':'local'},body});
+ if(r.status===413)throw Error('Choose a file below 16 MB.');
+ const data=await r.json();
+ if(data.error)throw Error(data.error);
+ if(data.counts)state=data;
+ return data;
+}
+async function run(task){
+ if(!stream)overlay.show(null);busy=true;result.textContent='';refresh();
+ try{await task()}catch(e){info.textContent=e.message}finally{busy=false;refresh()}
+}
+buttons.forEach(b=>b.onclick=()=>{label=b.dataset.name;info.textContent='Adding examples to '+label+'.';result.textContent='';refresh()});
+function stop(){
+ overlay.show(null);live=false;stream?.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;refresh();
+}
+window.addEventListener('pagehide',stop);
+$('#camera').onclick=()=>run(async()=>{
+ if(stream){stop();info.textContent='Camera off.';return}
+ try{
+ stream=await navigator.mediaDevices.getUserMedia({video:true,audio:false});
+ video.srcObject=stream;await video.play();overlay.show(video);info.textContent='Pose for '+label+' and click Capture.';
+ }catch(e){stop();throw Error('Camera unavailable. Check browser permissions or import photos.')}
+});
+function snapshot(){
+ const c=document.createElement('canvas');c.width=video.videoWidth;c.height=video.videoHeight;
+ if(!c.width)throw Error('Waiting for camera.');
+ c.getContext('2d').drawImage(video,0,0);
+ return new Promise(resolve=>c.toBlob(resolve,'image/jpeg',.94));
+}
+$('#capture').onclick=()=>run(async()=>{await api('add',await snapshot());info.textContent=label+' saved. Vary your pose slightly.'});
+$('#undo').onclick=()=>run(async()=>{await api('undo');info.textContent='Last '+label+' sample removed. Retrain to update predictions.'});
+$('#train').onclick=()=>run(async()=>{info.textContent='Training…';await api('train');info.textContent='Model saved. Try Live test or Test photo.'});
+function choose(test){testing=test;files.multiple=!test;files.value='';files.click()}
+$('#add').onclick=()=>choose(false);
+$('#test').onclick=()=>choose(true);
+files.onchange=()=>run(async()=>{
+ if(!files.files.length)return;
+ if(testing){
+  stop();await overlay.picture(files.files[0]);result.textContent=(await api('predict',files.files[0])).label;
+  info.textContent='Prediction for '+files.files[0].name;return;
+ }
+ let saved=0, skipped=0, reason='';
+ for(const file of files.files){
+  info.textContent='Processing '+file.name;
+  try{await api('add',file);saved++}catch(e){skipped++;reason=e.message}
+ }
+ info.textContent=saved+' saved to '+label+'. '+(skipped?skipped+' skipped. Last issue: '+reason:'');
+});
+let generation=0;
+$('#live').onclick=async()=>{
+ const current=++generation;live=!live;result.textContent='';refresh();
+ info.textContent=live?'Closest trained expression':'Live test stopped.';
+ while(live&&current===generation){
+  let prediction;
+  try{prediction=(await api('predict',await snapshot())).label}catch(e){prediction=e.message}
+  if(!live||current!==generation)break;
+  result.textContent=prediction;refresh();
+  await new Promise(r=>setTimeout(r,220));
+ }
+};
+run(async()=>{await api('status');if(state.trained)info.textContent='Saved model loaded. Ready to test.'});
+</script></html>
